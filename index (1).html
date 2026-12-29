@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EV Battery Pack Tracker</title>
+<style>
+:root{--bg:#1b2a4a;--card:#26395f;--tx:#f4f8ff;--mu:#b9cbe8;--ac:#22d66b;--bd:#40598a;--ok:#34e57f;--er:#ff8080;--wa:#e8b83a}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 "Segoe UI",system-ui,Arial,sans-serif}
+header{padding:14px 16px 6px;max-width:480px;margin:auto}
+h1{font-size:20px;margin:0}
+h3{margin:22px 0 8px;font-size:17px}
+nav{position:fixed;left:0;right:0;bottom:0;max-width:480px;margin:auto;display:flex;background:var(--card);border-top:1px solid var(--bd);z-index:5;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;margin:0;padding:8px 2px;font:inherit;font-size:12px;color:var(--mu);cursor:pointer;display:flex;flex-direction:column;align-items:center;border-radius:0}
+nav button i{font-style:normal;font-size:20px;line-height:1.3}
+nav button.on{color:var(--ac);font-weight:600}
+main{max-width:480px;margin:auto;padding:4px 16px 96px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:14px}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:12px 14px;display:flex;flex-direction:column}
+.c b{font-size:30px;line-height:1.1}.c span{color:var(--mu);font-size:14px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:14px 16px;margin-top:14px}
+.tw{overflow-x:auto;background:var(--card);border:1px solid var(--bd);border-radius:6px}
+table{border-collapse:collapse;width:100%;min-width:480px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--bd);font-size:15px}
+th{color:var(--mu);font-weight:600;font-size:14px}
+label{display:block;margin:10px 0;font-size:14px;color:var(--mu)}
+label.inl{display:flex;gap:10px;align-items:center;margin:14px 0}
+input,select{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:5px}
+label.inl select{width:auto;margin:0}
+input:focus,select:focus,button:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+button{font:inherit;padding:9px 14px;border-radius:5px;border:1px solid var(--bd);background:var(--card);color:var(--tx);cursor:pointer;margin:4px 4px 4px 0}
+button.pri,label.btn{background:var(--ac);color:#03150a;border-color:var(--ac)}
+label.btn{display:inline-block;padding:9px 14px;border-radius:5px;margin:4px 0;color:#03150a;font-size:16px;cursor:pointer}
+button.dng{color:var(--er);border-color:var(--er)}
+.mu{color:var(--mu);font-size:14px;min-height:20px}
+.ok{color:var(--ok);margin-top:10px;font-weight:600}.err{color:var(--er);margin-top:10px;font-weight:600}
+.big{margin-top:14px}
+ol{padding-left:20px}li{margin:6px 0}
+.tag{font-weight:600}.Waiting{color:var(--wa)}.Completed{color:var(--ok)}.Dismantled{color:var(--er)}
+.lst{background:var(--card);border:1px solid var(--bd);border-radius:8px}
+.r{display:flex;justify-content:space-between;gap:10px;padding:11px 14px;border-bottom:1px solid var(--bd)}
+.r:last-child{border:0}.r small{display:block;color:var(--mu);font-size:13px}
+.r span:last-child{text-align:right}.r>small{text-align:right}
+input,select{padding:12px}button{min-height:44px}
+body{color-scheme:dark}h1{color:var(--ac);letter-spacing:.5px}.c b{color:var(--ac)}nav{border-top:1px solid var(--ac)}input,select{background:#1f3054}
+</style>
+</head>
+<body>
+<header>
+<h1>EV Battery Pack Tracker</h1>
+<nav>
+<button data-t="dash"><i>📊</i>Home</button>
+<button data-t="log"><i>✏️</i>Log</button>
+<button data-t="st"><i>🏭</i>Stations</button>
+<button data-t="find"><i>🔍</i>Search</button>
+<button data-t="rep"><i>📁</i>Reports</button>
+</nav>
+</header>
+<main id="main"></main>
+<script>
+const ST=['CAN DATA','REPAIRING','BALANCING','CHARGE-DISCHARGE','TESTING','QUALITY','ALT','DISPATCH'];
+// New packs start at CAN DATA, which sends them to one of these.
+const START=['CAN DATA'];
+const CAN_TO=['REPAIRING','BALANCING','CHARGE-DISCHARGE','TESTING'];
+// Workflow rules: edit this list to change which station can follow which.
+const NEXT={REPAIRING:['BALANCING','CHARGE-DISCHARGE','TESTING'],BALANCING:['TESTING'],'CHARGE-DISCHARGE':['BALANCING'],QUALITY:['ALT'],ALT:['DISPATCH'],DISPATCH:[]};
+const K='packTrackerEvents';
+let ev=[];
+try{ev=JSON.parse(localStorage.getItem(K)||'[]')}catch(e){ev=[]}
+const save=()=>{try{localStorage.setItem(K,JSON.stringify(ev))}catch(e){ask('Could not save data in this browser.')}};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=t=>new Date(t).toLocaleString();
+const cdT=e=>e.cdType&&e.cdVoltage?(e.cdType==='Charge'?'charged up to ':'discharged down to ')+e.cdVoltage+' V':(e.chargeV?'charged to '+e.chargeV+' V, discharged to '+e.dischargeV+' V':'');
+
+// Builds the current state of every pack from the history list.
+function build(){
+  const m={};
+  ev.forEach(e=>{
+    const p=m[e.packId]||(m[e.packId]={id:e.packId,type:'',ev:[],repairs:0,tests:0,fails:0,lastResult:'-',lastVoltage:'',lastCD:''});
+    p.ev.push(e);
+    if(e.packType&&!p.type)p.type=e.packType;
+    if(e.station==='REPAIRING')p.repairs++;
+    if(e.station==='BALANCING'&&e.result!=='Fail')p.lastVoltage=e.voltage||'';
+    if(e.station==='CHARGE-DISCHARGE')p.lastCD=cdT(e);
+    if(e.station==='TESTING'){p.tests++;p.lastResult=e.result;if(e.result==='Fail')p.fails++}
+  });
+  Object.values(m).forEach(p=>{
+    const l=p.ev[p.ev.length-1];p.updated=l.time;
+    if(l.result==='Fail'||l.station==='CAN DATA'){p.cur=l.failTo||'REPAIRING';p.status='Waiting';p.next=[p.cur]}
+    else if(l.station==='DISPATCH'){p.cur='DISPATCH';p.status='Completed';p.next=[]}
+    else if(l.station==='TESTING'){p.cur='QUALITY';p.status='Waiting';p.next=[p.cur]}
+    else{p.cur=l.station;p.status='In Progress';p.next=NEXT[l.station]||[]}
+  });
+  return m;
+}
+
+function ask(text,input){
+  return new Promise(res=>{
+    const d=document.createElement('div');
+    d.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:20px;z-index:20';
+    d.innerHTML=`<div class="card" style="width:100%;max-width:360px"><div></div>${input?'<input type="password">':''}<button class="pri">OK</button><button>Cancel</button></div>`;
+    d.querySelector('.card div').textContent=text;
+    const [ok,no]=d.querySelectorAll('button'),i=d.querySelector('input');
+    const end=v=>{d.remove();res(v)};
+    ok.onclick=()=>end(input?i.value:true);no.onclick=()=>end(null);
+    document.body.appendChild(d);(i||ok).focus();
+  });
+}
+
+let tab='dash',curSt='REPAIRING';
+function show(t){tab=t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));render()}
+function render(){const P=build();({dash:dash,log:logView,st:stView,find:findView,rep:repView})[tab](P)}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.t));
+
+function dash(P){
+  const a=Object.values(P),today=new Date().toDateString();
+  const open=a.filter(p=>p.status==='Waiting'||p.status==='In Progress');
+  const disp=ev.filter(e=>e.station==='DISPATCH'&&e.result!=='Fail'&&new Date(e.time).toDateString()===today).length;
+  const card=(n,l)=>`<div class="c"><b>${n}</b><span>${l}</span></div>`;
+  const rows=ST.map(s=>{const x=a.filter(p=>p.cur===s);
+    return `<div class="r"><span>${s}</span><span>${x.length}<small>${x.filter(p=>p.status==='Waiting').length} waiting</small></span></div>`}).join('');
+  const recent=ev.slice(-8).reverse().map(e=>`<div class="r"><span>${esc(e.packId)}<small>${e.station}${e.result?' ('+e.result+')':''}${e.failTo?', sent to '+e.failTo:''}${e.voltage?' at '+e.voltage+' V':''}${cdT(e)?' '+cdT(e):''}</small></span><small>${esc(e.operator)}<br>${fmt(e.time)}</small></div>`).join('')||'<div class="r">No entries yet. Open Log to add the first pack.</div>';
+  $('main').innerHTML=`<div class="grid">${card(a.length,'Total packs')}${card(open.length,'In process')}${card(a.filter(p=>p.status==='Completed').length,'Completed')}${card(disp,'Dispatched today')}${card(ev.filter(e=>e.station==='TESTING'&&e.result==='Fail').length,'Test fails')}${card(ev.filter(e=>e.station==='TESTING'&&e.result==='Pass').length,'Test passes')}</div>
+  <h3>Packs at each station</h3><div class="lst">${rows}</div>
+  <h3>Latest entries</h3><div class="lst">${recent}</div>`;
+}
+
+function logView(){
+  $('main').innerHTML=`<form id="f" class="card" autocomplete="off">
+  <label>Pack ID<input id="pid" required placeholder="e.g. BT001"></label>
+  <div id="inf" class="mu"></div>
+  <label id="tl" hidden>Pack type<select id="ptype"><option value="">Select type</option><option>Kanger-1 CKD</option><option>Kanger-1 AIO</option><option>Challenger-MR</option><option>Challenger-LR</option><option>Limber</option></select></label>
+  <label>Station<select id="sta"></select></label>
+  <label id="sl" hidden>Send to which station?<select id="sto"><option value="">Select station</option>${CAN_TO.map(x=>`<option>${x}</option>`).join('')}</select></label>
+  <label id="rl" hidden>Result<select id="res"><option>Pass</option><option>Fail</option></select></label>
+  <label id="vl" hidden>Balanced at voltage (V)<input id="vol" type="number" step="any" min="0" inputmode="decimal" placeholder="e.g. 3.65"></label>
+  <label id="cl" hidden>Charge or discharge<select id="cdt"><option value="Charge">Charge</option><option value="Discharge">Discharge</option></select></label>
+  <label id="dl" hidden><span id="dlt">Charged up to (V)</span><input id="chg" type="number" step="any" min="0" inputmode="decimal"></label>
+  <label id="fl" hidden>Failed: send to which station?<select id="fto"><option value="">Select station</option>${ST.map(x=>`<option>${x}</option>`).join('')}</select></label>
+  <label id="ml"><span id="mlt">Remarks</span><input id="rem" placeholder="Optional"></label>
+  <label>Entered by<input id="opr" value="${esc(me.id)}" readonly></label>
+  <button class="pri">Save entry</button><div id="msg"></div></form>`;
+  // Shows only the boxes of the chosen station. A new pack also gets the pack type box (asked once, never changed later).
+  const tog=()=>{
+    const id=$('pid').value.trim().toUpperCase(),isNew=!!id&&!build()[id],v=$('sta').value;
+    $('tl').hidden=!isNew;
+    const can=v==='CAN DATA',fail=!!v&&!can&&$('res').value==='Fail';
+    $('sl').hidden=!can;
+    $('rl').hidden=!v||can;
+    $('fl').hidden=!fail;
+    $('vl').hidden=v!=='BALANCING';
+    $('cl').hidden=$('dl').hidden=v!=='CHARGE-DISCHARGE';
+    $('ml').hidden=!v||(!fail&&(v==='BALANCING'||v==='CHARGE-DISCHARGE'));
+    $('mlt').textContent=v==='REPAIRING'?'Repair details':'Remarks';
+    $('dlt').textContent=$('cdt').value==='Charge'?'Charged up to (V)':'Discharged down to (V)';
+  };
+  const upd=()=>{
+    const P=build(),id=$('pid').value.trim().toUpperCase(),p=P[id];let opts;
+    if(p){opts=p.next;
+      $('inf').textContent=(p.type?p.type+'. ':'')+(p.status==='Completed'?'This pack is Completed. No more entries allowed.':'Now at '+p.cur+' ('+p.status+')'+(p.cur==='CHARGE-DISCHARGE'?'. Balancing is required next.':''))}
+    else{opts=id?START:[];$('inf').textContent=id?'New pack. Choose the pack type and where to send it.':''}
+    const old=$('sta').value;
+    $('sta').innerHTML=opts.map(s=>`<option>${s}</option>`).join('');
+    if(opts.includes(old))$('sta').value=old;
+    tog();
+  };
+  $('pid').oninput=upd;
+  $('sta').onchange=()=>{$('res').value='Pass';$('fto').value='';$('sto').value='';tog()};$('res').onchange=tog;$('cdt').onchange=tog;
+  $('f').onsubmit=e=>{
+    e.preventDefault();
+    const P=build(),id=$('pid').value.trim().toUpperCase(),p=P[id],s=$('sta').value,msg=$('msg'),
+      r=s==='CAN DATA'?'':$('res').value,to=s==='CAN DATA'?$('sto').value:r==='Fail'?$('fto').value:'',vol=s==='BALANCING'?$('vol').value.trim():'',
+      cdv=s==='CHARGE-DISCHARGE'?$('chg').value.trim():'',cdt=s==='CHARGE-DISCHARGE'?$('cdt').value:'',
+      rem=$('ml').hidden?'':$('rem').value.trim(),ptype=p?'':$('ptype').value,op=$('opr').value.trim();
+    const bad=t=>{msg.className='err';msg.textContent=t};
+    const allowed=p?p.next:START;
+    if(!id||!s||!allowed.includes(s))return bad('This station is not allowed for this pack.');
+    if(!p&&!ptype)return bad('Select the pack type.');
+    if(s==='CAN DATA'&&!to)return bad('Select the station to send this pack to.');
+    if(r==='Fail'&&!to)return bad('Select the station to send this pack to.');
+    if(s==='BALANCING'&&(r==='Pass'||vol!=='')&&(vol===''||isNaN(vol)||+vol<=0))return bad('Enter the voltage at which the pack was balanced.');
+    if(s==='CHARGE-DISCHARGE'&&(r==='Pass'||cdv!=='')&&(cdv===''||isNaN(cdv)||+cdv<=0))return bad('Enter the voltage up to which the pack was charged, or down to which it was discharged.');
+    if(p){const l=p.ev[p.ev.length-1];if(l.station===s&&l.result===r&&Date.now()-l.time<120000)return bad('Same entry was just saved. Wait 2 minutes to repeat it.')}
+    ev.push({id:Date.now()+Math.random(),packId:id,packType:ptype,station:s,result:r,failTo:to,voltage:vol,cdType:cdt,cdVoltage:cdv,remarks:rem,operator:op,time:Date.now()});
+    save();
+    $('pid').value='';$('rem').value='';$('vol').value='';$('chg').value='';$('ptype').value='';$('res').value='Pass';$('fto').value='';$('sto').value='';upd();
+    msg.className='ok';msg.textContent='Saved: '+id+' at '+s+(r?' ('+r+')':'')+(to?', sent to '+to:'')+(vol?' at '+vol+' V':'')+(cdv?' '+cdT({cdType:cdt,cdVoltage:cdv}):'');
+  };
+  upd();
+}
+
+function stInfo(p){
+  if(curSt==='REPAIRING')return 'Repairs: '+p.repairs;
+  if(curSt==='BALANCING')return p.lastVoltage?'Balanced at '+p.lastVoltage+' V':'';
+  if(curSt==='CHARGE-DISCHARGE')return p.lastCD?p.lastCD.charAt(0).toUpperCase()+p.lastCD.slice(1):'';
+  if(curSt==='TESTING')return 'Tests: '+p.tests+', last test: '+p.lastResult+', now at '+p.cur;
+  return '';
+}
+function stView(P){
+  const a=Object.values(P).filter(p=>curSt==='TESTING'?p.tests>0:p.cur===curSt);
+  $('main').innerHTML=`<label class="inl">Station <select id="ss">${ST.map(s=>`<option ${s===curSt?'selected':''}>${s}</option>`).join('')}</select></label>
+  <div class="lst">${a.map(p=>`<div class="r"><span><b>${esc(p.id)}</b>${p.type?'<small>'+esc(p.type)+'</small>':''}<small>${stInfo(p)}</small></span><span class="tag ${p.status}">${p.status}<small>${fmt(p.updated)}</small></span></div>`).join('')||'<div class="r">No packs at this station.</div>'}</div>`;
+  $('ss').onchange=e=>{curSt=e.target.value;render()};
+}
+
+function findView(P){
+  $('main').innerHTML=`<input id="q" class="big" placeholder="Type a Pack ID to search"><div id="out"></div>`;
+  const go=()=>{
+    const q=$('q').value.trim().toUpperCase(),o=$('out');
+    if(!q){o.innerHTML='';return}
+    const m=Object.values(P).filter(p=>p.id.includes(q));
+    o.innerHTML=m.map(p=>`<div class="card"><h3 style="margin-top:0">${esc(p.id)}${p.type?' · '+esc(p.type):''}</h3>
+    <div class="mu">${p.cur}, ${p.status}. Repairs ${p.repairs}, tests ${p.tests} (fails ${p.fails}).</div>
+    <ol>${p.ev.map(e=>`<li><b>${e.station}</b>${e.result?' - '+e.result:''}${e.failTo?', sent to '+e.failTo:''}${e.voltage?' - '+e.voltage+' V':''}${cdT(e)?' - '+cdT(e):''}, ${esc(e.operator)}, ${fmt(e.time)}${e.remarks?'<br><i>'+esc(e.remarks)+'</i>':''}</li>`).join('')}</ol>
+    ${me.role==='admin'?`<button data-u="${esc(p.id)}">Delete last entry</button>`:''}</div>`).join('')||'<p class="mu">No pack found.</p>';
+    o.querySelectorAll('[data-u]').forEach(b=>b.onclick=async()=>{
+      if(!await ask('Delete the last entry of '+b.dataset.u+'?'))return;
+      const i=ev.map(e=>e.packId).lastIndexOf(b.dataset.u);
+      if(i>=0){ev.splice(i,1);save();findView(build());$('q').value=b.dataset.u;$('q').dispatchEvent(new Event('input'))}
+    });
+  };
+  $('q').oninput=go;
+}
+
+function dl(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:type}));a.download=name;a.click()}
+const csv=rows=>'\ufeff'+rows.map(r=>r.map(v=>'"'+String(v==null?'':v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+
+const UK='packTrackerUsers';
+let users=[];try{users=JSON.parse(localStorage.getItem(UK)||'[]')}catch(e){users=[]}
+const saveU=()=>localStorage.setItem(UK,JSON.stringify(users));
+// Basic password scramble. It stops casual access, it is not bank-level security.
+function h5(str){let a=0xdeadbeef,b=0x41c6ce57;for(let i=0;i<str.length;i++){const c=str.charCodeAt(i);a=Math.imul(a^c,2654435761);b=Math.imul(b^c,1597334677)}a=Math.imul(a^(a>>>16),2246822507)^Math.imul(b^(b>>>13),3266489909);b=Math.imul(b^(b>>>16),2246822507)^Math.imul(a^(a>>>13),3266489909);return(4294967296*(2097151&b)+(a>>>0)).toString(36)}
+const hp=(salt,pw)=>h5(salt+'|'+pw);
+let me=null;
+const navEl=document.querySelector('nav');
+function enter(id){sessionStorage.setItem('packMe',id);start()}
+function start(){
+  me=users.find(u=>u.id===sessionStorage.getItem('packMe'))||null;
+  if(me){navEl.style.display='';show('dash')}else authView();
+}
+function authView(){
+  const first=!users.length;navEl.style.display='none';
+  $('main').innerHTML=`<form id="af" class="card" autocomplete="off"><h3 style="margin-top:0">${first?'Create Admin account':'Log in'}</h3>
+  ${first?'<div class="mu">The first account gets full access. Remember this password.</div>':''}
+  <label>User ID<input id="au" required></label><label>Password<input id="ap" type="password" required></label>
+  ${first?'<label>Repeat password<input id="ap2" type="password" required></label>':''}
+  <button class="pri">${first?'Create account':'Log in'}</button><div id="am"></div></form>`;
+  $('af').onsubmit=e=>{
+    e.preventDefault();
+    const id=$('au').value.trim().toLowerCase(),pw=$('ap').value,m=$('am');
+    const bad=t=>{m.className='err';m.textContent=t};
+    if(first){
+      if(pw.length<4)return bad('Password must be at least 4 characters.');
+      if(pw!==$('ap2').value)return bad('Passwords do not match.');
+      const salt=Math.random().toString(36).slice(2);
+      users.push({id:id,salt:salt,hash:hp(salt,pw),role:'admin'});saveU();enter(id);
+    }else{
+      const u=users.find(x=>x.id===id);
+      if(!u||u.hash!==hp(u.salt,pw))return bad('Wrong ID or password.');
+      enter(id);
+    }
+  };
+}
+function setPw(u,pw){u.salt=Math.random().toString(36).slice(2);u.hash=hp(u.salt,pw);saveU()}
+
+function repView(P){
+  const adm=me.role==='admin';
+  $('main').innerHTML=`<div class="card"><h3 style="margin-top:0">Logged in as ${esc(me.id)} (${adm?'Admin':'Editor'})</h3>
+  <button id="pw">Change my password</button><button id="lo">Log out</button></div>
+  <div class="card"><h3 style="margin-top:0">Download for Excel</h3>
+  <button id="b1" class="pri">Full history</button><button id="b2" class="pri">Current status of all packs</button></div>
+  ${adm?`<div class="card"><h3 style="margin-top:0">Backup</h3>
+  <button id="b3">Save backup file</button><label class="btn">Restore backup file<input type="file" id="rf" accept=".json" hidden></label>
+  <div class="mu">Data is stored in this browser only. Save a backup regularly.</div></div>
+  <div class="card"><h3 style="margin-top:0">Users</h3>
+  <div class="lst">${users.map(u=>`<div class="r"><span><b>${esc(u.id)}</b><small>${u.role==='admin'?'Admin: full access':'Editor: add entries, view, download'}</small></span><span>${u.id===me.id?'<small>you</small>':`<button data-r="${esc(u.id)}">Reset password</button><button class="dng" data-d="${esc(u.id)}">Remove</button>`}</span></div>`).join('')}</div>
+  <h3>Add user</h3><form id="uf" autocomplete="off"><label>User ID<input id="nu" required></label>
+  <label>Password<input id="np" type="password" required></label>
+  <label>Access<select id="nr"><option value="editor">Editor</option><option value="admin">Admin (full access)</option></select></label>
+  <button class="pri">Add user</button><div id="um"></div></form></div>
+  <div class="card"><h3 style="margin-top:0">Delete everything</h3><button id="b4" class="dng">Delete all data</button></div>`:''}`;
+  $('lo').onclick=()=>{sessionStorage.removeItem('packMe');me=null;authView()};
+  $('pw').onclick=async()=>{const n=await ask('New password (minimum 4 characters):',true);if(n&&n.length>=4){setPw(me,n);ask('Password changed.')}else if(n)ask('Password is too short.')};
+  $('b1').onclick=()=>dl('history.csv',csv([['Pack ID','Pack type','Station','Result','Sent to','Balanced at (V)','Charge/Discharge','Remarks','Operator','Time']].concat(ev.map(e=>[e.packId,(P[e.packId]||{}).type||'',e.station,e.result,e.failTo,e.voltage,cdT(e),e.remarks,e.operator,fmt(e.time)]))),'text/csv');
+  $('b2').onclick=()=>dl('packs.csv',csv([['Pack ID','Pack type','Station','Status','Repairs','Tests','Fails','Last test','Balanced at (V)','Last charge-discharge','Updated']].concat(Object.values(P).map(p=>[p.id,p.type,p.cur,p.status,p.repairs,p.tests,p.fails,p.lastResult,p.lastVoltage,p.lastCD,fmt(p.updated)]))),'text/csv');
+  if(!adm)return;
+  $('b3').onclick=()=>dl('pack-tracker-backup.json',JSON.stringify(ev),'application/json');
+  $('rf').onchange=e=>{
+    const f=e.target.files[0];if(!f)return;
+    const r=new FileReader();
+    r.onload=async()=>{try{const d=JSON.parse(r.result);if(!Array.isArray(d))throw 0;
+      if(await ask('Replace current data with this backup?')){ev=d;save();ask('Backup restored.');render()}}
+      catch(x){ask('This is not a valid backup file.')}};
+    r.readAsText(f);
+  };
+  $('b4').onclick=async()=>{if(await ask('Delete ALL data? This cannot be undone.')&&await ask('Are you sure?')){ev=[];save();render()}};
+  document.querySelectorAll('[data-r]').forEach(b=>b.onclick=async()=>{
+    const u=users.find(x=>x.id===b.dataset.r),n=await ask('New password for '+u.id+' (minimum 4 characters):',true);
+    if(n&&n.length>=4){setPw(u,n);ask('Password changed for '+u.id+'.')}else if(n)ask('Password is too short.');
+  });
+  document.querySelectorAll('[data-d]').forEach(b=>b.onclick=async()=>{
+    if(await ask('Remove user '+b.dataset.d+'?')){users=users.filter(x=>x.id!==b.dataset.d);saveU();render()}
+  });
+  $('uf').onsubmit=e=>{
+    e.preventDefault();
+    const id=$('nu').value.trim().toLowerCase(),pw=$('np').value,m=$('um');
+    const bad=t=>{m.className='err';m.textContent=t};
+    if(users.some(u=>u.id===id))return bad('This User ID already exists.');
+    if(pw.length<4)return bad('Password must be at least 4 characters.');
+    const u={id:id,role:$('nr').value};setPw(u,pw);users.push(u);saveU();render();
+  };
+}
+start();
+</script>
+</body>
+</html>
